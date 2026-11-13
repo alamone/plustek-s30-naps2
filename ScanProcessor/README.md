@@ -18,11 +18,16 @@ winget install UB-Mannheim.TesseractOCR    # OCR and auto-rotate; add the jpn la
 
 ## Run
 
-Double-click `ScanProcessor.pyw`. Or, from this folder:
+From this folder:
 
 ```powershell
 .\.venv\Scripts\pythonw.exe ScanProcessor.pyw
 ```
+
+**Double-clicking `ScanProcessor.pyw`** also works, as long as `.pyw` files open with Python on your PC.
+- **It uses `.venv` automatically.** Whichever Python opens it, the launcher switches to the project's `.venv`.
+- **Errors are shown.** If the packages aren't installed, you get a message box instead of nothing happening.
+- **Python install manager:** the newer Python install manager doesn't link `.pyw` files to Python. Instead, create a shortcut whose target is `.venv\Scripts\pythonw.exe "ScanProcessor.pyw"`, with this folder as "Start in".
 
 ## Using it
 

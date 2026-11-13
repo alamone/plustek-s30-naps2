@@ -28,3 +28,6 @@ ScanKiosk.json
 # backups written by Fix-S30Standby.ps1 (machine-specific)
 *.reg
 *.bak
+
+# local shortcuts
+*.lnk
