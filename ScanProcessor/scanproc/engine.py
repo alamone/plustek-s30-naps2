@@ -405,23 +405,82 @@ def orient_all(images: list[Image.Image]) -> list[tuple[Image.Image, str, str, i
     """Auto-rotates each image -> (image, note, script, degrees clockwise). Pages where OSD is unsure follow the majority
     of the confident pages in the same document (a stack is normally fed the same way)."""
     osd = [detect_osd(im) for im in images]
-    det = [(r, c) for r, c, _ in osd]
+    # Per page: (rotation, reason) once it's decided reliably, else None.
+    decided: list[tuple[int, str] | None] = []
+    for im, (rot, conf, script) in zip(images, osd):
+        if conf >= MIN_OSD_CONFIDENCE:
+            decided.append((rot, f"confidence {conf:.1f}"))
+            continue
+        # OSD unsure (e.g. text in several orientations): see which way most of the text actually reads.
+        vote, note = text_vote(im, script)
+        decided.append((vote, f"OSD unsure ({conf:.1f}); {note}") if vote is not None else None)
 
     def majority(indexes) -> int | None:
-        votes = [det[i][0] for i in indexes if det[i][1] >= MIN_OSD_CONFIDENCE]
+        votes = [decided[i][0] for i in indexes if decided[i] is not None]
         return max(set(votes), key=votes.count) if votes else None
 
     out = []
-    for i, (im, (rot, conf)) in enumerate(zip(images, det)):
-        if conf >= MIN_OSD_CONFIDENCE:
-            use, why = rot, f"confidence {conf:.1f}"
+    for i, im in enumerate(images):
+        if decided[i] is not None:
+            use, why = decided[i]
         else:
             # Duplex backs may come out flipped relative to fronts, so prefer pages on the same side.
-            same_side = majority(range(i % 2, len(det), 2))
-            use = same_side if same_side is not None else (majority(range(len(det))) or 0)
-            why = f"low confidence {conf:.1f}, following the other pages"
+            same_side = majority(range(i % 2, len(images), 2))
+            use = same_side if same_side is not None else (majority(range(len(images))) or 0)
+            why = f"low confidence {osd[i][1]:.1f}, following the other pages"
         out.append((rotate_cw(im, use), f"rotated {use}° ({why})" if use else f"upright ({why})", osd[i][2], use))
     return out
+
+
+CJK_CHAR = re.compile(r"[぀-ヿ㐀-鿿]")
+
+
+def _readable_chars(img: Image.Image, lang: str, dpi: int) -> int:
+    """Characters Tesseract reads with good confidence: Latin letters in words of 3+ letters, plus CJK characters."""
+    with tempfile.TemporaryDirectory() as td:
+        p = os.path.join(td, "vote.png")
+        img.save(p)
+        try:
+            r = subprocess.run([find_tesseract(), p, "-", "--psm", "11", "--dpi", str(dpi), "-l", lang, "tsv"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=120, creationflags=NO_WINDOW)
+        except (subprocess.TimeoutExpired, OSError):
+            return 0
+    total = 0
+    for line in r.stdout.splitlines()[1:]:
+        cols = line.split("\t")
+        if len(cols) < 12:
+            continue
+        try:
+            conf = float(cols[10])
+        except ValueError:
+            continue
+        word = cols[11].strip()
+        if conf < 70 or not word:
+            continue
+        letters = re.sub(r"[^A-Za-z]", "", word)
+        total += (len(letters) if len(letters) >= 3 else 0) + len(CJK_CHAR.findall(word))
+    return total
+
+
+def text_vote(img: Image.Image, script: str = "") -> tuple[int | None, str]:
+    """Reads the page at 0/90/180/270° and returns the rotation where the most text is legible, if that's a clear
+    winner (>= 40 characters and at least twice the runner-up). Handles pages mixing orientations, where
+    Tesseract's OSD is unsure but most of the text runs one way."""
+    if not find_tesseract():
+        return None, "no Tesseract"
+    g = img.convert("L")
+    f = min(1.0, 1600 / max(g.size))
+    if f < 1.0:
+        g = g.resize((int(g.width * f), int(g.height * f)), Image.LANCZOS)
+    lang = "jpn" if script in CJK_SCRIPTS else "eng"
+    scores = {rot: _readable_chars(rotate_cw(g, rot), lang, max(70, int(300 * f))) for rot in (0, 90, 180, 270)}
+    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+    (best, s1), (_, s2) = ranked[0], ranked[1]
+    summary = ", ".join(f"{r}°:{s}" for r, s in sorted(scores.items()))
+    if s1 >= 40 and s1 >= 2 * s2:
+        return best, f"text reads best at {best}° ({summary})"
+    return None, f"text vote inconclusive ({summary})"
 
 
 # --------------------------------------------------------------------------- layouts
