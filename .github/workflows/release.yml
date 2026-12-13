@@ -35,8 +35,13 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          # Docnet.Core ships PDFium's licence as "LICENSE"; keep it (required for redistribution) under its own name
-          if (Test-Path out/ScanKiosk/LICENSE) { Rename-Item out/ScanKiosk/LICENSE THIRD-PARTY-NOTICES-PDFium.txt }
+          # PDFium's licence must ship with ScanKiosk. Newer SDKs leave it out of single-file publish output,
+          # so copy it straight from the Docnet.Core package, and fail the build if it can't be found.
+          Remove-Item out/ScanKiosk/LICENSE -ErrorAction SilentlyContinue
+          $pdfium = Get-ChildItem "$env:USERPROFILE/.nuget/packages/docnet.core" -Recurse -Filter LICENSE |
+                    Where-Object { $_.FullName -match 'runtimes[\\/]win-x64[\\/]native' } | Select-Object -First 1
+          if (-not $pdfium) { throw "PDFium licence not found in the Docnet.Core package" }
+          Copy-Item $pdfium.FullName out/ScanKiosk/THIRD-PARTY-NOTICES-PDFium.txt
           Copy-Item S30ButtonBridge/Fix-S30Standby.ps1, S30ButtonBridge/README.md, S30ButtonBridge/S30ButtonBridge.example.json, LICENSE out/S30ButtonBridge/
           Copy-Item S30ButtonBridge/Fix-S30Standby.ps1, ScanKiosk/README.md, ScanKiosk/ScanKiosk.example.json, docs/KIOSK.md, LICENSE out/ScanKiosk/
           Compress-Archive out/S30ButtonBridge/* S30ButtonBridge-win-x64.zip
