@@ -53,6 +53,7 @@ class Options:
     duplex_swap: bool = False          # duplex: each sheet was fed back side first -> swap page pairs
     sections: str = ""                 # e.g. "1-13 booklet; 14-15 booklet; 16-17 single" (blank = whole file)
     reverse_order: bool = False
+    auto_levels: bool = True           # stretch washed-out pages: paper -> white, darkest ink -> black
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -77,6 +78,7 @@ class SourceImage:
     data: bytes
     width: int
     height: int
+    bands: int = 3             # colour components (1 = gray, 3 = RGB); levels are only applied to 1 or 3
 
 
 @dataclass
@@ -88,6 +90,7 @@ class OutPage:
     script: str = ""           # OSD script (Latin, Japanese, ...) when auto-rotate ran
     dpi: int = 0               # resolution used to size this page in the output PDF
     src: SourceImage | None = None
+    levels: tuple[int, int] | None = None  # (black, white) points applied by auto-levels
     # 3x3 affine: original source pixel coords -> pixel coords of `image` (crop/deskew/turn/split so far)
     geom: np.ndarray = field(default_factory=lambda: np.eye(3))
 
@@ -147,7 +150,7 @@ def load_pages(pdf_path: str | Path, dpi: int = FALLBACK_DPI) -> list[tuple[Imag
                     img = Image.open(io.BytesIO(raw["image"]))
                     img.load()
                     if raw.get("ext") in ("jpeg", "jpg", "png") and not raw.get("smask"):
-                        src = SourceImage(raw["image"], img.width, img.height)
+                        src = SourceImage(raw["image"], img.width, img.height, len(img.getbands()))
                 except Exception:
                     img = None
             if img is None:
@@ -311,6 +314,38 @@ def crop_and_deskew(img: Image.Image) -> tuple[Image.Image, str]:
 def crop_document(images: list[Image.Image]) -> list[tuple[Image.Image, str, np.ndarray]]:
     infos = resolve_with_neighbours([analyze_paper(im) for im in images], images)
     return [apply_crop(im, info) for im, info in zip(images, infos)]
+
+
+def compute_levels(img: Image.Image) -> tuple[int, int] | None:
+    """Black/white points for a washed-out document page, or None to leave it alone.
+
+    "Washed out" means weak blacks (the darkest ink is grey) on real paper (a light tone covering much
+    of the page). White = that paper tone; black = the darkest 0.5% of the page. Pages with deep blacks
+    already (magazines, artwork, good scans), without a dominant paper tone (colour pages, photos) or
+    (almost) blank (a stretch would only amplify noise) are left alone. Contrast gain is capped ~2.8x."""
+    gray, _ = _to_gray_np(img, 1200)
+    h, w = gray.shape
+    core = gray[int(h * 0.04):int(h * 0.96), int(w * 0.04):int(w * 0.96)]
+    if core.size == 0:
+        return None
+    black = int(np.percentile(core, 0.5))
+    if black < 40:
+        return None                                   # blacks are already deep: not washed out
+    hist = np.bincount(core.ravel(), minlength=256).astype(np.float64)
+    bright = np.convolve(hist[128:], np.ones(5) / 5, mode="same")
+    peak = 128 + int(np.argmax(bright))
+    if peak < 180 or (np.abs(core.astype(np.int16) - peak) <= 12).mean() < 0.4:
+        return None                                   # no dominant paper tone (colour page, photo)
+    white = peak - 4
+    if (core < white - 50).mean() < 0.002:
+        return None                                   # (almost) blank
+    return max(0, min(black, white - 90)), white
+
+
+def apply_levels(img: Image.Image, black: int, white: int) -> Image.Image:
+    lut = np.clip((np.arange(256) - black) * 255.0 / (white - black), 0, 255).astype(np.uint8)
+    arr = lut[np.asarray(img)]
+    return Image.fromarray(arr, img.mode if img.mode in ("L", "RGB") else None)
 
 
 def ink_fraction(img: Image.Image) -> float:
@@ -540,6 +575,13 @@ def process(pdf_path: str | Path, opt: Options, log: Progress = print) -> list[O
         for p, (img, note, m) in zip(pages, crop_document(raw)):
             p.transformed(m, img)
             p.notes.append(note)
+    if opt.auto_levels:
+        for p in pages:
+            lv = compute_levels(p.image)
+            if lv and (p.src is None or p.src.bands in (1, 3)):
+                p.levels = lv
+                p.image = apply_levels(p.image, *lv)
+                p.notes.append(f"levels {lv[0]}-{lv[1]} -> 0-255")
 
     out: list[OutPage] = []
     for kind, part in split_sections(pages, opt, log, name):
@@ -670,7 +712,7 @@ def _layout_booklet(spreads: list[OutPage], opt: Options, log: Progress, name: s
             label = f"booklet p{num} (placeholder)" if placeholder else f"booklet p{num}"
             shift = np.array([[1, 0, -dx], [0, 1, 0], [0, 0, 1]], float)
             halves.append((num, OutPage(half, label, notes=[f"from {sp.label} {side}"], script=sp.script,
-                                        dpi=sp.dpi, src=sp.src, geom=shift @ sp.geom)))
+                                        dpi=sp.dpi, src=sp.src, geom=shift @ sp.geom, levels=sp.levels)))
     log(f"{name}: booklet from {first}: {len(halves)} pages")
     return [p for _, p in sorted(halves, key=lambda t: t[0])]
 
@@ -697,6 +739,10 @@ def _place_original(doc, page, p: OutPage, dpi: int, embedded: dict[int, int]) -
     if xref is None:
         xref = page.insert_image(page.rect, stream=src.data, keep_proportion=False)
         embedded[id(src)] = xref
+        if p.levels:
+            b, w = p.levels
+            lo, hi = -b / (w - b), (255 - b) / (w - b)
+            doc.xref_set_key(xref, "Decode", "[" + " ".join(f"{lo:.5f} {hi:.5f}" for _ in range(src.bands)) + "]")
     else:
         page.insert_image(page.rect, xref=xref, keep_proportion=False)
     name = next(i[7] for i in page.get_images(full=True) if i[0] == xref)

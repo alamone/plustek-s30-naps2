@@ -171,11 +171,16 @@ class OptionsPanel(QWidget):
         self.blank_sens.setDecimals(4); self.blank_sens.setRange(0, 0.05); self.blank_sens.setSingleStep(0.001)
         self.blank_sens.setToolTip("Max fraction of dark pixels for a page to count as blank")
         self.reverse = QCheckBox("Reverse page order")
+        self.levels = QCheckBox("Auto brightness / contrast (fix washed-out scans)")
+        self.levels.setToolTip("Per page: paper becomes white and the darkest ink black.\n"
+                               "Colour output stays lossless (the correction is stored in the PDF).\n"
+                               "Skipped for pages that are already fine, mostly dark (photos) or blank.")
         for w in (self.crop, self.rotate):
             f.addRow("", w)
         row = QHBoxLayout(); row.addWidget(self.blank); row.addWidget(QLabel("sensitivity")); row.addWidget(self.blank_sens)
         f.addRow("", row)
         f.addRow("", self.reverse)
+        f.addRow("", self.levels)
 
         self.color = QComboBox()
         self.color.addItem("Color (original scan image, lossless)", "color")
@@ -209,7 +214,7 @@ class OptionsPanel(QWidget):
         self.preset.currentTextChanged.connect(self._apply_preset)
         for w in (self.layout_, self.color, self.ocr_lang):
             w.currentIndexChanged.connect(self._on_change)
-        for w in (self.duplex_swap, self.inner_first, self.back_first, self.crop, self.rotate, self.blank,
+        for w in (self.duplex_swap, self.inner_first, self.back_first, self.crop, self.rotate, self.blank, self.levels,
                   self.reverse, self.ocr):
             w.toggled.connect(self._on_change)
         for w in (self.blank_sens, self.quality, self.dpi):
@@ -254,6 +259,7 @@ class OptionsPanel(QWidget):
             self.blank.setChecked(o.remove_blank)
             self.blank_sens.setValue(o.blank_sensitivity)
             self.reverse.setChecked(o.reverse_order)
+            self.levels.setChecked(o.auto_levels)
             self.color.setCurrentIndex(max(0, self.color.findData(o.color)))
             self.quality.setValue(o.jpeg_quality)
             self.dpi.setValue(o.dpi)
@@ -273,6 +279,7 @@ class OptionsPanel(QWidget):
             ocr_language=self.ocr_lang.currentData(), booklet_inner_first=self.inner_first.isChecked(),
             booklet_back_first=self.back_first.isChecked(), duplex_swap=self.duplex_swap.isChecked(),
             sections=self.sections.text().strip(), reverse_order=self.reverse.isChecked(),
+            auto_levels=self.levels.isChecked(),
         )
 
 
